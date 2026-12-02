@@ -140,11 +140,11 @@ test("the default export is the factory pi calls: it registers on the real clock
 test("an unverified pi is announced once, not once per prompt, and the date still works", async () => {
   const said: string[] = [];
   const { pi, emit } = fakePi();
-  registerDateTail(pi, { ...LOS_ANGELES, version: "1.6.0", notify: (message) => said.push(message) });
+  registerDateTail(pi, { ...LOS_ANGELES, version: "9.0.0", notify: (message) => said.push(message) });
   assert.equal(contentOf(await emit("before_agent_start", agentStart())), renderDateMessage(LATE_EVENING_IN_LOS_ANGELES, "America/Los_Angeles"));
   await emit("before_agent_start", agentStart());
   assert.equal(said.length, 1, said.join("\n"));
-  assert.match(said[0], /pi 1\.6\.0 has not been verified/);
+  assert.match(said[0], /pi 9\.0\.0 has not been verified/);
 });
 
 test("a verified pi says nothing at all", async () => {

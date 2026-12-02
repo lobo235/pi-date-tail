@@ -8,6 +8,15 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.2] - 2026-12-01
+
+### Changed
+
+- pi 1.6 and 1.7 are verified release lines, so a session on them runs without the unverified notice. No behaviour
+  moved: on pi 1.7.0 the full suite (35 tests), the load smoke and the real-pi smoke pass. The vendored
+  `@earendil-works/pi-coding-agent` moves 1.5.2 → 1.7.0, and the version tests use a version that will never be
+  listed.
+
 ## [v1.1.1] - 2026-11-09
 
 ### Security
