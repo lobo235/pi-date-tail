@@ -79,6 +79,15 @@ export function startPi(launch: PiLaunch) {
   /** Runs `command` through pi's own bash (so in pi's environment) and resolves with its output. */
   const bash = async (id: string, command: string) =>
     (await send({ id, type: "bash", command }, (event) => event.type === "response" && event.id === id)).data?.output ?? "";
+  /** Sends `message` as a steering message when the next tool starts, as a user typing during it would. */
+  const steerAtNextTool = (id: string, message: string) => {
+    const listener = (event: RpcMessage) => {
+      if (event.type !== "tool_execution_start") return;
+      listeners.delete(listener);
+      child.stdin.write(JSON.stringify({ id, type: "steer", message }) + "\n");
+    };
+    listeners.add(listener);
+  };
   const stop = async () => { child.stdin.end(); child.kill(); await exited; };
-  return { prompt, compact, bash, stop, exited, stderr: () => stderr };
+  return { prompt, compact, bash, steerAtNextTool, stop, exited, stderr: () => stderr };
 }

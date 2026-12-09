@@ -69,6 +69,73 @@ test("a prompt whose branch already carries today's message adds nothing", async
   assert.deepEqual(await emit("before_agent_start", agentStart(), () => branch), []);
 });
 
+/** A session where today's message was sent with prompt u1, then a compaction kept only u2 and what follows. */
+function compactedAway(today: string): SessionEntry[] {
+  return [
+    { type: "message", id: "u1", parentId: null, timestamp: "t", message: { role: "user", content: "first", timestamp: 1 } },
+    { type: "custom_message", id: "d1", parentId: "u1", timestamp: "t", customType: DATE_MESSAGE_TYPE, content: today, display: false },
+    { type: "message", id: "u2", parentId: "d1", timestamp: "t", message: { role: "user", content: "second", timestamp: 2 } },
+    { type: "compaction", id: "c1", parentId: "u2", timestamp: "t", summary: "s", firstKeptEntryId: "u2", tokensBefore: 1 },
+  ] as SessionEntry[];
+}
+const compacted = (reason: string) => ({ type: "session_compact", reason, fromExtension: false, willRetry: false });
+/** A turn that ran a tool, so the run makes another model request; and one that answered, so the run is done. */
+const toolTurn = { type: "turn_end", turnIndex: 0, toolResults: [{ role: "toolResult" }] };
+const answerTurn = { type: "turn_end", turnIndex: 1, toolResults: [] };
+
+test("a compaction between two turns of a run that summarized today's message queues it again, before the next model call", async () => {
+  const today = renderDateMessage(LATE_EVENING_IN_LOS_ANGELES, "America/Los_Angeles");
+  const { pi, emit, sent } = fakePi();
+  registerDateTail(pi, LOS_ANGELES);
+  await emit("turn_end", toolTurn);
+  await emit("session_compact", compacted("threshold"), () => compactedAway(today));
+  assert.deepEqual(sent, [{ message: { customType: DATE_MESSAGE_TYPE, content: today, display: false }, options: { deliverAs: "steer" } }]);
+});
+
+test("a compaction that recovers from an overflow queues the date for the retry, even once the run has ended", async () => {
+  const today = renderDateMessage(LATE_EVENING_IN_LOS_ANGELES, "America/Los_Angeles");
+  const { pi, emit, sent } = fakePi();
+  registerDateTail(pi, LOS_ANGELES);
+  await emit("turn_end", toolTurn);
+  await emit("agent_end", { type: "agent_end" });
+  await emit("session_compact", { ...compacted("overflow"), willRetry: true }, () => compactedAway(today));
+  assert.deepEqual(sent, [{ message: { customType: DATE_MESSAGE_TYPE, content: today, display: false }, options: { deliverAs: "steer" } }]);
+});
+
+test("a compaction sends nothing where a steering message would start a turn of its own, or the date is still in view (table)", async () => {
+  const today = renderDateMessage(LATE_EVENING_IN_LOS_ANGELES, "America/Los_Angeles");
+  const kept = [...compactedAway(today).slice(0, 3), { ...compactedAway(today)[3], firstKeptEntryId: "d1" }] as SessionEntry[];
+  const overflow = { ...compacted("overflow"), willRetry: true };
+  const cases: Array<[string, Array<[string, unknown]>, SessionEntry[], unknown?, boolean?]> = [
+    ["after the run's final answer", [["turn_end", toolTurn], ["turn_end", answerTurn]], compactedAway(today)],
+    ["before a prompt: the run ended", [["turn_end", toolTurn], ["agent_end", { type: "agent_end" }]], compactedAway(today)],
+    ["a /compact with no run yet", [], compactedAway(today)],
+    ["today's message was kept", [["turn_end", toolTurn]], kept],
+    ["a date section owns the day", [["before_agent_start", agentStart({ [DATE_SECTION]: "Current date: 2026-09-21" })], ["turn_end", toolTurn]], compactedAway(today)],
+    ["after turn_start: a virtual model compacting as it prepares the request is past the steering poll", [["turn_end", toolTurn], ["turn_start", { type: "turn_start" }]], compactedAway(today)],
+    ["the user's own messages are queued: ours would wait for a turn after the answer", [["turn_end", toolTurn]], compactedAway(today), undefined, true],
+    ["willRetry with no run behind it: a resumed session's prompt brings the date", [], compactedAway(today), overflow],
+    ["willRetry once the run has settled: the prompt that follows brings the date", [["agent_end", { type: "agent_end" }], ["agent_settled", { type: "agent_settled" }]], compactedAway(today), overflow],
+  ];
+  for (const [name, before, branch, event = compacted("threshold"), pending = false] of cases) {
+    const fake = fakePi();
+    registerDateTail(fake.pi, LOS_ANGELES);
+    for (const [name, payload] of before) await fake.emit(name, payload);
+    await fake.emit("session_compact", event, () => branch, pending);
+    assert.deepEqual(fake.sent, [], name);
+  }
+});
+
+test("a compaction never fails over the date: a sendMessage that throws sends nothing and throws nothing", async () => {
+  const today = renderDateMessage(LATE_EVENING_IN_LOS_ANGELES, "America/Los_Angeles");
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler), sendMessage: () => { throw new Error("closed"); } };
+  registerDateTail(pi as never, LOS_ANGELES);
+  handlers.get("turn_end")!(toolTurn, {});
+  const ctx = { sessionManager: { getBranch: () => compactedAway(today) }, hasPendingMessages: () => false };
+  assert.doesNotThrow(() => handlers.get("session_compact")!(compacted("threshold"), ctx));
+});
+
 test("a date section already in the system prompt wins: no message, and the section is untouched", async () => {
   const { pi, emit } = fakePi();
   registerDateTail(pi, LOS_ANGELES);
@@ -133,7 +200,7 @@ test("a branch that cannot be read never fails the prompt: the message is added 
 test("the default export is the factory pi calls: it registers on the real clock and environment", async () => {
   const { pi, emit, events } = fakePi();
   dateTailExtension(pi);
-  assert.deepEqual(events(), ["before_agent_start"]);
+  assert.deepEqual(events(), ["before_agent_start", "turn_start", "turn_end", "agent_end", "agent_settled", "session_compact"]);
   assert.match(String(contentOf(await emit("before_agent_start", agentStart()))), /^Current date: \d{4}-\d\d-\d\d \(\w+day\), your calendar day in /);
 });
 
@@ -158,7 +225,7 @@ test("a verified pi says nothing at all", async () => {
 test("a pi whose getBranch moved still gets the date, with one warning naming the internal", async () => {
   const said: string[] = [];
   let handler: ((event: unknown, ctx: unknown) => unknown) | undefined;
-  const pi = { on: (_event: string, h: (event: unknown, ctx: unknown) => unknown) => { handler = h; return () => {}; } };
+  const pi = { on: (event: string, h: (event: unknown, ctx: unknown) => unknown) => { if (event === "before_agent_start") handler = h; return () => {}; } };
   registerDateTail(pi as unknown as Parameters<typeof registerDateTail>[0], { ...LOS_ANGELES, version: "1.5.0", notify: (message) => said.push(message) });
   // A context whose sessionManager has no getBranch, as a pi that renamed it would provide.
   const result = (await handler!(agentStart(), { sessionManager: {} })) as { message?: unknown } | undefined;

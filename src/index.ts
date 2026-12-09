@@ -66,16 +66,53 @@ export function registerDateTail(pi: ExtensionAPI, options: DateTailOptions): vo
   let current: ExtensionContext | undefined;
   const warner = createWarner(options.notify ?? ((message, level) => current?.ui?.notify?.(message, level)));
   let announced = false;
+  let sectionHasDate = false;
+  // Whether the run makes another model request: the turn that just ended had tool results. pi compacts between such
+  // turns, and no prompt follows to bring the date back; nor does one follow a compaction that recovers from an
+  // overflow (willRetry), which pi does between agent_end and agent_settled. Anywhere else (after a final answer,
+  // before a prompt) a steering message would start a turn nobody asked for, and the next prompt brings the date.
+  let runContinues = false;
+  let recovering = false;
   pi.on("before_agent_start", (event, ctx) => {
     current = ctx;
+    runContinues = false;
+    recovering = false;
     if (!announced) {
       announced = true;
       const notice = versionNotice(options.version ?? piVersion());
       if (notice) warner.warn("pi-version", notice);
     }
     const sections = (event.systemPromptOptions as { sections?: Record<string, string> } | undefined)?.sections;
-    if (sections?.[DATE_SECTION] !== undefined) return undefined;
+    sectionHasDate = sections?.[DATE_SECTION] !== undefined;
+    if (sectionHasDate) return undefined;
     return dateMessageFor(zone, options.clock, ctx, warner);
+  });
+  // A compaction after turn_start (a virtual model compacts as it prepares the request) is past this turn's steering
+  // poll: a message queued then would miss the request and start a turn of its own after a final answer.
+  pi.on("turn_start", () => {
+    runContinues = false;
+  });
+  pi.on("turn_end", (event) => {
+    runContinues = ((event as { toolResults?: unknown[] }).toolResults?.length ?? 0) > 0;
+  });
+  pi.on("agent_end", () => {
+    runContinues = false;
+    recovering = true;
+  });
+  pi.on("agent_settled", () => {
+    recovering = false;
+  });
+  // Queued as a steering message, which pi delivers before the run's next model request or the retry.
+  // Not behind the user's own queued messages: pi would take those first and leave ours for a turn after the answer.
+  pi.on("session_compact", (event, ctx) => {
+    try {
+      const willRetry = recovering && (event as { willRetry?: boolean }).willRetry === true;
+      if (sectionHasDate || !(runContinues || willRetry) || ctx.hasPendingMessages?.() !== false) return;
+      const message = dateMessageFor(zone, options.clock, ctx, warner)?.message;
+      if (message) pi.sendMessage(message, { deliverAs: "steer" });
+    } catch {
+      // Never fail a compaction over the date: the next prompt adds it.
+    }
   });
 }
 
