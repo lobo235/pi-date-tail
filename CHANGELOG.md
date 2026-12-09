@@ -8,6 +8,8 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.4] - 2026-12-09
+
 ### Fixed
 
 - A compaction in the middle of a run that summarized today's message left the model without a date until the
