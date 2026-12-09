@@ -13,7 +13,13 @@
  *  4. the transcript holds those messages as hidden `date-tail` custom messages;
  *  5. after a compaction that kept it, the next prompt adds nothing;
  *  6. an invalid PI_DATE_TAIL_TZ stops pi at launch with an error naming the variable;
- *  7. pi gets an allowlisted environment: a sentinel secret set in this process does not reach pi's shell.
+ *  7. pi gets an allowlisted environment: a sentinel secret set in this process does not reach pi's shell;
+ *  8. a compaction in the middle of a run that summarized the message brings it back before the run's next model
+ *     request, with no prompt in between;
+ *  9. a compaction after a run's final answer starts no turn of its own, and the next prompt carries the date once;
+ * 10. a compaction that recovers from a context overflow brings the message back for the retry;
+ * 11. a compaction while the user's own steering message waits starts no turn after the answer;
+ * 12. a session resumed after an overflow it never recovered from gets the date once with the next prompt.
  * Before them, a stray probe to the fake model must get a 404 and not count as a model request.
  * Exits 1 naming the first failed check. `--keep` leaves the temporary directory for inspection.
  */
@@ -69,14 +75,18 @@ function occurrences(request: { messages?: { role?: string }[] }, text: string):
   return { conversation, system };
 }
 
-type DateEntry = { type?: string; customType?: string; content?: unknown; display?: boolean };
+type DateEntry = { type?: string; customType?: string; content?: unknown; display?: boolean; message?: { role?: string } };
 
-function dateEntries(root: string): DateEntry[] {
+/** Every entry of every session transcript under `root`. */
+function sessionLines(root: string): DateEntry[] {
   const dir = path.join(root, "sessions");
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith(".jsonl")) : [];
   return files.flatMap((name) => fs.readFileSync(path.join(dir, name), "utf8").split("\n").filter(Boolean))
-    .map((line) => JSON.parse(line) as DateEntry)
-    .filter((entry) => entry.type === "custom_message" && entry.customType === DATE_MESSAGE_TYPE);
+    .map((line) => JSON.parse(line) as DateEntry);
+}
+
+function dateEntries(root: string): DateEntry[] {
+  return sessionLines(root).filter((entry) => entry.type === "custom_message" && entry.customType === DATE_MESSAGE_TYPE);
 }
 
 function expectOnce(request: object | undefined, expected: string[], label: string): string | null {
@@ -149,6 +159,116 @@ async function checkKeptDate(root: string, fake: FakeModel): Promise<string | nu
   }
 }
 
+/**
+ * Check 8: a compaction in the middle of a run. The model answers the prompt with a bash call and reports a context
+ * past pi's threshold (window 131072 less the default reserve of 16384), so pi compacts between the tool's result and
+ * the next answer, keeping almost nothing: the date message is summarized, and no prompt follows to bring it back.
+ */
+async function checkMidRunCompaction(root: string, fake: FakeModel): Promise<string | null> {
+  const pi = startPi({ root, env: childEnv(root, writeAgentDir(root, fake.port, 1), ZONE), extensions: "source" });
+  try {
+    const before = new Date();
+    const first = fake.requests.length;
+    fake.queueBashCall("echo working", 120_000);
+    await pi.prompt("mid-run", "Do the work.");
+    const run = fake.requests.slice(first);
+    // The prompt's request, the compaction's summary request, then the run's next answer.
+    if (run.length < 3) return `mid-run compaction: ${run.length} model request(s), expected a compaction between two answers`;
+    const failure = expectOnce(run.at(-1), datesSince(before), "mid-run compaction, the run's next request");
+    if (failure) return failure;
+    const entries = dateEntries(root);
+    return entries.length === 2 ? null : `mid-run compaction: ${entries.length} date-tail entries, expected 2 (the prompt, after the compaction)`;
+  } finally {
+    await pi.stop();
+  }
+}
+
+/**
+ * Check 9: a compaction once a run has answered. The answer reports a full context, so pi compacts before the next
+ * prompt; a steering message queued there would start a model turn of its own, ahead of that prompt.
+ */
+async function checkCompactionAfterAnswer(root: string, fake: FakeModel): Promise<string | null> {
+  const pi = startPi({ root, env: childEnv(root, writeAgentDir(root, fake.port, 1), ZONE), extensions: "source" });
+  try {
+    const before = new Date();
+    fake.queueFullContextAnswer(120_000);
+    await pi.prompt("answered", "Answer once.");
+    await pi.prompt("next", "And the next prompt?");
+    const lines = sessionLines(root);
+    if (!lines.some((entry) => entry.type === "compaction")) return "compaction after an answer: pi did not compact";
+    // One reply per prompt: a turn of its own would be a third. (Request counts would not do: a compaction may make two.)
+    const replies = lines.filter((entry) => entry.type === "message" && entry.message?.role === "assistant").length;
+    if (replies !== 2) return `compaction after an answer: ${replies} assistant replies, expected 2 (one per prompt)`;
+    const failure = expectOnce(fake.requests.at(-1), datesSince(before), "compaction after an answer, the next prompt");
+    if (failure) return failure;
+    const entries = dateEntries(root);
+    return entries.length === 2 ? null : `compaction after an answer: ${entries.length} date-tail entries, expected 2 (each prompt)`;
+  } finally {
+    await pi.stop();
+  }
+}
+
+/**
+ * Check 10: a compaction that recovers from an overflow. The model answers the prompt with a bash call, then refuses
+ * the next request as too long; pi compacts, summarizing the date message, and retries with no prompt in between.
+ */
+async function checkOverflowRetry(root: string, fake: FakeModel): Promise<string | null> {
+  const pi = startPi({ root, env: childEnv(root, writeAgentDir(root, fake.port, 1), ZONE), extensions: "source" });
+  try {
+    const before = new Date();
+    fake.queueBashCall("echo working", 100);
+    fake.queueOverflow();
+    await pi.prompt("overflow", "Do the work.");
+    if (!sessionLines(root).some((entry) => entry.type === "compaction")) return "overflow: pi did not compact";
+    return expectOnce(fake.requests.at(-1), datesSince(before), "overflow, the retried request");
+  } finally {
+    await pi.stop();
+  }
+}
+
+/** The assistant replies in every transcript under `root`. */
+const replies = (root: string) => sessionLines(root).filter((entry) => entry.type === "message" && entry.message?.role === "assistant").length;
+
+/**
+ * Check 11: the user steers while a tool runs, and that turn fills the context. pi takes the user's message first and
+ * would leave a queued date for a turn of its own after the final answer.
+ */
+async function checkSteerAtCompaction(root: string, fake: FakeModel): Promise<string | null> {
+  const pi = startPi({ root, env: childEnv(root, writeAgentDir(root, fake.port, 1), ZONE), extensions: "source" });
+  try {
+    fake.queueBashCall("sleep 1; echo working", 120_000);
+    pi.steerAtNextTool("steer", "Also check the logs.");
+    await pi.prompt("steered", "Do the work.");
+    if (!sessionLines(root).some((entry) => entry.type === "compaction")) return "steer at a compaction: pi did not compact";
+    // The tool call and the answer to the steered run: a third reply would be a turn nobody asked for.
+    return replies(root) === 2 ? null : `steer at a compaction: ${replies(root)} assistant replies, expected 2`;
+  } finally {
+    await pi.stop();
+  }
+}
+
+/**
+ * Check 12: a run that overflowed, compacted, retried and overflowed again ends there; resumed with `-c`, pi compacts
+ * before the next prompt, reporting a retry that never comes. The prompt alone brings the date.
+ */
+async function checkResumedAfterOverflow(root: string, fake: FakeModel): Promise<string | null> {
+  const env = childEnv(root, writeAgentDir(root, fake.port, 1), ZONE);
+  const first = startPi({ root, env, extensions: "source" });
+  fake.queueBashCall("echo working", 100);
+  fake.queueOverflow();
+  fake.queueOverflow();
+  await first.prompt("overflowed", "Do the work.");
+  await first.stop();
+  const pi = startPi({ root, env, extensions: "source", continueSession: true });
+  try {
+    const before = new Date();
+    await pi.prompt("resumed", "Next.");
+    return expectOnce(fake.requests.at(-1), datesSince(before), "resumed after an overflow, the next prompt");
+  } finally {
+    await pi.stop();
+  }
+}
+
 /** Check 6: an invalid zone stops pi at launch, naming the variable. */
 async function checkInvalidZone(root: string): Promise<string | null> {
   const pi = startPi({ root, env: childEnv(root, path.join(root, "agent"), "Mars/Olympus"), extensions: "source" });
@@ -178,6 +298,11 @@ async function main(): Promise<number> {
     const failure = (await checkProbeIgnored(fake))
       ?? (await checkDating(path.join(root, "summarized"), fake))
       ?? (await checkKeptDate(path.join(root, "kept"), fake))
+      ?? (await checkMidRunCompaction(path.join(root, "mid-run"), fake))
+      ?? (await checkCompactionAfterAnswer(path.join(root, "after-answer"), fake))
+      ?? (await checkOverflowRetry(path.join(root, "overflow"), fake))
+      ?? (await checkSteerAtCompaction(path.join(root, "steered"), fake))
+      ?? (await checkResumedAfterOverflow(path.join(root, "resumed"), fake))
       ?? (await checkInvalidZone(path.join(root, "invalid")));
     console.log(`pi smoke: pi ${vendoredPi().version}, ${fake.requests.length} model request(s): ${failure ?? "ok"}`);
     return failure ? 1 : 0;

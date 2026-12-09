@@ -59,8 +59,12 @@ on the session transcript, so it stays in every later request of the session lik
 - **Once per calendar day.** If the model can still see today's message (the same text, on the current branch),
   nothing is added. A session that runs for a week gets one message a day.
 - **Again after a compaction that summarized it.** A compaction replaces older messages with a summary and keeps
-  the newest ones. If today's message was among those kept, nothing changes; if it was summarized away, the
-  first prompt after the compaction adds it again. A kept message from an earlier day does not count.
+  the newest ones. If today's message was among those kept, nothing changes. If it was summarized away while the
+  run still has a model request to make (pi compacts between turns when the context fills up, and compacts and
+  retries when a request was too long), it is queued as a steering message and arrives before that request. After
+  any other compaction (after the run's last answer, before a prompt, a `/compact`), or while your own steering or
+  follow-up messages wait in pi's queue, your next prompt adds it: a steering message there would start a model
+  turn of its own. A kept message from an earlier day does not count.
 - **A new day without a restart.** The day is worked out on each prompt, so a session that crosses midnight
   gets the new day with your next prompt.
 - **A day, never a time.** A time would change on every prompt. The message says so and gives the model the
@@ -122,11 +126,15 @@ suggests plain `date`.
 
 ## pi versions
 
-pi-date-tail uses one public extension event (`before_agent_start` returning a custom message) and reads the
-session branch. It does not check pi's version at runtime.
+pi-date-tail uses public extension events: `before_agent_start` (returning a custom message), `turn_start`,
+`turn_end`, `agent_end` and `agent_settled` (whether the run makes another model request), and `session_compact` (sending the
+message with `pi.sendMessage`, `deliverAs: "steer"`, unless `ctx.hasPendingMessages()`); and it reads the session
+branch. On a pi whose events or context lack what it reads, a compaction leaves the date to the next prompt. It
+does not check pi's version at runtime.
 
 - Tested with pi 0.87.1, 0.99.0, 0.99.1, 0.99.2, 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.1.0 and 1.2.0: the full
-  suite and the real-pi smoke on each. The repository vendors 1.2.0 for its tests.
+  suite and the real-pi smoke on each. The repository vendors 1.8.0 for its tests, on which the
+  smoke also covers a compaction during a run.
 - CI runs, on every push on Linux, macOS and Windows: the tests, pi's own extension loader on the entry, and a
   real pi with a fake model, both on the package as `npm pack` builds it (installed with `pi install`) and on
   the source.

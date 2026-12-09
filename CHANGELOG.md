@@ -8,6 +8,18 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A compaction in the middle of a run that summarized today's message left the model without a date until the
+  next prompt, though the run went on: pi compacts between turns when the context fills up, and compacts and
+  retries when a request was too long. The message is now queued as a steering message on `session_compact` when
+  the run still has a model request to make (its last turn ran tools, or pi will retry), so it arrives before that
+  request (only between `agent_end` and `agent_settled`: a session resumed after an overflow reports a retry that
+  never comes). Any other compaction is unchanged, the next prompt adds it, since a steering message there would
+  start a model turn of its own; so is one while the user's own steering or follow-up messages are queued, which pi
+  would deliver first, or once the next turn has started (a virtual model compacts as it prepares the request,
+  past the steering poll). The pi smoke covers these cases as checks 8-12.
+
 ## [v1.1.3] - 2026-12-05
 
 ### Changed

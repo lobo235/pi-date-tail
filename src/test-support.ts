@@ -10,15 +10,23 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
  */
 export function fakePi() {
   const handlers = new Map<string, Handler[]>();
+  /** Every `pi.sendMessage` call: the message and its delivery options. */
+  const sent: Array<{ message: unknown; options: unknown }> = [];
   const api = {
     on(event: string, handler: Handler) {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       return () => {};
     },
+    sendMessage(message: unknown, options?: unknown) {
+      sent.push({ message, options });
+    },
   };
-  /** Dispatches `event` with a context whose session branch is `getBranch()`; resolves the messages handlers returned. */
-  async function emit(event: string, payload: unknown, getBranch: () => SessionEntry[] = () => []): Promise<unknown[]> {
-    const ctx = { sessionManager: { getBranch } };
+  /**
+   * Dispatches `event` with a context whose session branch is `getBranch()` and whose queue holds the user's own
+   * messages when `pending`; resolves the messages handlers returned.
+   */
+  async function emit(event: string, payload: unknown, getBranch: () => SessionEntry[] = () => [], pending = false): Promise<unknown[]> {
+    const ctx = { sessionManager: { getBranch }, hasPendingMessages: () => pending };
     const messages: unknown[] = [];
     for (const handler of handlers.get(event) ?? []) {
       const result = (await handler(payload, ctx)) as { message?: unknown } | undefined;
@@ -26,7 +34,7 @@ export function fakePi() {
     }
     return messages;
   }
-  return { pi: api as unknown as ExtensionAPI, emit, events: () => [...handlers.keys()] };
+  return { pi: api as unknown as ExtensionAPI, emit, sent, events: () => [...handlers.keys()] };
 }
 
 /** A before_agent_start event as pi builds it for a user prompt: the prompt, its rendered system prompt and its mutable sections. */
