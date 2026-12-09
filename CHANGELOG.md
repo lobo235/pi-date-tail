@@ -8,6 +8,16 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.5] - 2026-12-09
+
+### Changed
+
+- pi 1.9 is a verified release line, so a session on it runs without the unverified notice. No behaviour moved: on
+  pi 1.9.0 the full suite (39 tests), the load smoke and the real-pi smoke (35 model requests) pass. pi 1.9.0 lists
+  no breaking changes, and what it changes (codemode's `api()`, Google AI Ultra sign-in, model labels and ranks,
+  `outputSchema` in `pi.getAllTools()`) reaches none of the events or calls this package uses. The vendored
+  `@earendil-works/pi-coding-agent` moves 1.8.0 → 1.9.0.
+
 ## [v1.1.4] - 2026-12-09
 
 ### Fixed
