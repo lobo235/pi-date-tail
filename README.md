@@ -133,7 +133,7 @@ branch. On a pi whose events or context lack what it reads, a compaction leaves 
 does not check pi's version at runtime.
 
 - Tested with pi 0.87.1, 0.99.0, 0.99.1, 0.99.2, 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.1.0 and 1.2.0: the full
-  suite and the real-pi smoke on each. The repository vendors 1.8.0 for its tests, on which the
+  suite and the real-pi smoke on each. The repository vendors 1.9.0 for its tests, on which the
   smoke also covers a compaction during a run.
 - CI runs, on every push on Linux, macOS and Windows: the tests, pi's own extension loader on the entry, and a
   real pi with a fake model, both on the package as `npm pack` builds it (installed with `pi install`) and on
