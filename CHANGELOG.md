@@ -8,6 +8,18 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.6] - 2026-12-14
+
+### Changed
+
+- pi 1.10 is a verified release line, so a session on it runs without the unverified notice. No behaviour moved: on
+  pi 1.10.0 the full suite (39 tests), the load smoke and the real-pi smoke (35 model requests) pass. pi 1.10.0's
+  one breaking change is codemode's `reachesTools`, which this package does not use, and its other changes (pending
+  tool namespaces, the system prompt's `model` section following a model switch, faster transcript rendering) reach
+  none of the events or calls this package uses: the extension events it reads, the session's compaction and
+  steering paths and the compaction module are unchanged. The vendored `@earendil-works/pi-coding-agent` moves 1.9.0
+  → 1.10.0.
+
 ## [v1.1.5] - 2026-12-09
 
 ### Changed
