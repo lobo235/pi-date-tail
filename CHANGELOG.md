@@ -8,6 +8,17 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.7] - 2026-12-22
+
+### Changed
+
+- pi 1.11 is a verified release line, so a session on it runs without the unverified notice. No behaviour moved: on
+  pi 1.11.0 the full suite (39 tests), the load smoke and the real-pi smoke (35 model requests) pass. pi 1.11.0 lists
+  no breaking changes, and what it changes (decision and image models in `models.json`, Radius picking the default
+  model, `@` file completion inserting plain paths, faster long-transcript rendering) reaches none of the events or
+  calls this package uses: the extension events it reads, the session's compaction and steering paths and the
+  compaction module are unchanged. The vendored `@earendil-works/pi-coding-agent` moves 1.10.0 → 1.11.0.
+
 ## [v1.1.6] - 2026-12-14
 
 ### Changed
