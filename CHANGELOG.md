@@ -8,6 +8,12 @@ once-per-day behaviour. The message's exact wording is not part of it.
 
 ## [Unreleased]
 
+## [v1.1.8] - 2026-12-26
+
+### Changed
+
+- pi **1.12.0** is verified: `1.12` added to `VERIFIED_PI_LINES`, `npm test` on the vendored pi 1.12.0 (typecheck, unit suite, load smoke), in a worktree off origin/main. No extension contract moved.
+
 ## [v1.1.7] - 2026-12-22
 
 ### Changed
